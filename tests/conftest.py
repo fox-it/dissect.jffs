@@ -32,3 +32,11 @@ def jffs2_zlib() -> Iterator[BinaryIO]:
 @pytest.fixture
 def jffs2_router() -> Iterator[BinaryIO]:
     yield from gzip_file("_data/router.bin.gz")
+
+
+@pytest.fixture
+def jffs2_unlink_order() -> Iterator[BinaryIO]:
+    # Crafted node by node with valid CRCs. Deletion dirents (ino 0) are stored on flash before the dirents
+    # they delete, as garbage collection can leave them: a deleted file, a file deleted and created again
+    # with the new dirent first, and a renamed file. One untouched file.
+    yield from gzip_file("_data/jffs2_unlink_order.bin.gz")

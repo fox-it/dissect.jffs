@@ -105,3 +105,24 @@ def test_jffs2_out_of_order_versions(jffs2_zlib: BinaryIO) -> None:
     fs = JFFS2(BytesIO(data))
     assert fs._dirents[1][b"link.txt"][0].version == 1
     assert fs._dirents[1][b"link.txt"][1].version == 2
+
+
+def test_jffs2_unlink_before_dirent(jffs2_unlink_order: BinaryIO) -> None:
+    fs = JFFS2(jffs2_unlink_order)
+
+    assert sorted(fs.root.listdir().keys()) == ["again", "keep", "lost+found", "new"]
+    assert fs.get("/keep").open().read() == b"xyz"
+    assert fs.get("/again").open().read() == b"new"
+    assert fs.get("/new").open().read() == b"mov"
+
+    with pytest.raises(FileNotFoundError):
+        fs.get("/gone")
+
+    lost_found = fs.get("/lost+found")
+    assert sorted(lost_found.listdir().keys()) == [
+        "again_ino_4_pino_1_ver_3",
+        "gone_ino_2_pino_1_ver_1",
+        "old_ino_6_pino_1_ver_6",
+    ]
+    assert fs.get("/lost+found/gone_ino_2_pino_1_ver_1").open().read() == b"abc"
+    assert fs.get("/lost+found/again_ino_4_pino_1_ver_3").open().read() == b"old"

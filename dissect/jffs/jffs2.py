@@ -61,6 +61,7 @@ class JFFS2:
         self.root = self.inode(inum=0x1, type=c_jffs2.DT_DIR, parent=None)
 
         self._scan()
+        self._resolve_unlinks()
         self._count_nlinks()
         self._garbage_collect()
 
@@ -112,22 +113,7 @@ class JFFS2:
             if nodetype == c_jffs2.JFFS2_NODETYPE_DIRENT:
                 self.fh.seek(pos)
                 dirent = c_jffs2.jffs2_raw_dirent(self.fh)
-
-                # If the dirent.ino is 0x00 this indicates that the dirent
-                # and any associated data inodes are unlinked.
-                if dirent.ino == 0:
-                    orphaned = self._dirents[dirent.pino].pop(dirent.name)
-                    self._lost_found.append(orphaned)
-                else:
-                    dirents = self._dirents.setdefault(dirent.pino, {}).setdefault(dirent.name, [])
-                    entry = DirEntry(self, dirent)
-
-                    # Only assure that the last entry is sorted correctly
-                    if dirents and dirents[-1].version < entry.version:
-                        dirents.append(entry)
-                    else:
-                        dirents.insert(0, entry)
-
+                self._dirents.setdefault(dirent.pino, {}).setdefault(dirent.name, []).append(DirEntry(self, dirent))
                 totlen = dirent.totlen
 
             elif nodetype == c_jffs2.JFFS2_NODETYPE_INODE:
@@ -153,6 +139,29 @@ class JFFS2:
                     break
 
             pos += (totlen + 3) & ~3
+
+    def _resolve_unlinks(self) -> None:
+        """Remove unlinked directory entries and collect them for the lost+found folder.
+
+        A dirent with ino 0 unlinks the dirents with the same parent and name and a lower version. Nodes are
+        not stored in version order on flash (e.g. after garbage collection), so this is done after the scan.
+        """
+        for dirents in self._dirents.values():
+            for name, versions in list(dirents.items()):
+                versions.sort(key=lambda dirent: dirent.version)
+
+                live = []
+                for dirent in versions:
+                    if dirent.inum != 0:
+                        live.append(dirent)
+                    elif live:
+                        self._lost_found.append(live)
+                        live = []
+
+                if live:
+                    dirents[name] = live
+                else:
+                    del dirents[name]
 
     def _count_nlinks(self) -> None:
         """Count the number of hardlinks for each inode.
