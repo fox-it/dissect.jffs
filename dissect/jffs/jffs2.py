@@ -53,6 +53,7 @@ class JFFS2:
         # Map of nlinks by inum
         self._nlinks_by_inum: dict[int, int] = {}
 
+        fh.seek(self._find_first_node())
         if (node := c_jffs2.jffs2_unknown_node(fh)).magic not in JFFS2_MAGIC_NUMBERS:
             raise Error(f"Unknown JFFS2 magic: {node.magic:#x}")
 
@@ -87,6 +88,22 @@ class JFFS2:
                 raise FileNotFoundError(f"File not found: {path}")
 
         return node
+
+    def _find_first_node(self) -> int:
+        """Return the offset of the first data that is not erased flash, or 0 if there is none.
+
+        Erased flash reads as ``0xFF``. The first blocks can be erased, because JFFS2 spreads its writes over the flash.
+        """
+        self.fh.seek(0)
+
+        offset = 0
+        while buf := self.fh.read(1024 * 1024):
+            if data := buf.lstrip(b"\xff"):
+                # Nodes are aligned to 4 bytes
+                return (offset + len(buf) - len(data)) & ~3
+            offset += len(buf)
+
+        return 0
 
     def _scan(self) -> None:
         """Scan the filesystem for inodes and dirents."""

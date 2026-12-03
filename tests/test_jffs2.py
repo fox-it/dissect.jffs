@@ -7,7 +7,7 @@ from typing import BinaryIO
 
 import pytest
 
-from dissect.jffs.exceptions import FileNotFoundError
+from dissect.jffs.exceptions import Error, FileNotFoundError
 from dissect.jffs.jffs2 import JFFS2
 
 
@@ -105,3 +105,25 @@ def test_jffs2_out_of_order_versions(jffs2_zlib: BinaryIO) -> None:
     fs = JFFS2(BytesIO(data))
     assert fs._dirents[1][b"link.txt"][0].version == 1
     assert fs._dirents[1][b"link.txt"][1].version == 2
+
+
+def test_jffs2_erased_first_block(jffs2_bin: BinaryIO) -> None:
+    """Test that a filesystem can start with erased flash blocks, which is common on NAND flash."""
+    fs = JFFS2(BytesIO(b"\xff" * 0x4000 + jffs2_bin.read()))
+
+    assert list(fs.root.listdir().keys()) == ["foo", "test.txt"]
+    assert fs.get("/test.txt").open().read() == b"contents\n"
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        pytest.param(b"\xff" * 0x8000, id="erased"),
+        pytest.param(b"\xff" * 0x4000 + b"\x00" * 0x4000, id="other-data"),
+        pytest.param(b"", id="empty"),
+    ],
+)
+def test_jffs2_no_filesystem(data: bytes) -> None:
+    """Test that data without any JFFS2 node is not accepted."""
+    with pytest.raises((Error, EOFError)):
+        JFFS2(BytesIO(data))
