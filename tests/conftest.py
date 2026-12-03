@@ -32,3 +32,10 @@ def jffs2_zlib() -> Iterator[BinaryIO]:
 @pytest.fixture
 def jffs2_router() -> Iterator[BinaryIO]:
     yield from gzip_file("_data/router.bin.gz")
+
+
+@pytest.fixture
+def jffs2_lzo() -> Iterator[BinaryIO]:
+    # mkfs.jffs2 -U -X lzo -y 90:lzo -r <dir> -o <file>, from a tree with small.txt, dir/text.txt
+    # (600 numbered lines), dir/link -> ../small.txt and an empty directory
+    yield from gzip_file("_data/jffs2_lzo.bin.gz")

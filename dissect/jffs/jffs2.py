@@ -422,7 +422,8 @@ class DataStream(AlignedStream):
                     if run_compr == c_jffs2.JFFS2_COMPR_ZLIB:
                         buf = zlib.decompress(buf)
                     elif run_compr == c_jffs2.JFFS2_COMPR_LZO:
-                        buf = lzo.decompress(buf)
+                        # Raw LZO1X data, without the header that lzo.decompress expects by default
+                        buf = lzo.decompress(buf, header=False, buflen=run_size)
                     else:
                         raise NotImplementedError(f"Unsupported compression: {run_compr:#x}")
 

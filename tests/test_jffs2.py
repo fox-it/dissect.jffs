@@ -7,6 +7,7 @@ from typing import BinaryIO
 
 import pytest
 
+from dissect.jffs.c_jffs2 import c_jffs2
 from dissect.jffs.exceptions import FileNotFoundError
 from dissect.jffs.jffs2 import JFFS2
 
@@ -105,3 +106,12 @@ def test_jffs2_out_of_order_versions(jffs2_zlib: BinaryIO) -> None:
     fs = JFFS2(BytesIO(data))
     assert fs._dirents[1][b"link.txt"][0].version == 1
     assert fs._dirents[1][b"link.txt"][1].version == 2
+
+
+def test_jffs2_lzo_compressed(jffs2_lzo: BinaryIO) -> None:
+    fs = JFFS2(jffs2_lzo)
+
+    text = fs.get("/dir/text.txt")
+    assert {inode.compr for inode, _ in text.inodes} == {c_jffs2.JFFS2_COMPR_LZO}
+    assert text.open().read() == "".join(f"line {i:05d} of a compressible text file\n" for i in range(600)).encode()
+    assert fs.get("/small.txt").open().read() == b"small file\n"
