@@ -32,3 +32,10 @@ def jffs2_zlib() -> Iterator[BinaryIO]:
 @pytest.fixture
 def jffs2_router() -> Iterator[BinaryIO]:
     yield from gzip_file("_data/router.bin.gz")
+
+
+@pytest.fixture
+def jffs2_symlink() -> Iterator[BinaryIO]:
+    # mkfs.jffs2 -U -r <dir> -o <file>, from a tree with a/b/f, x/rel -> ../a, x/abs -> /a, toprel -> a
+    # and an empty directory
+    yield from gzip_file("_data/jffs2_symlink.bin.gz")

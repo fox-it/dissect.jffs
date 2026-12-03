@@ -7,7 +7,7 @@ from typing import BinaryIO
 
 import pytest
 
-from dissect.jffs.exceptions import FileNotFoundError
+from dissect.jffs.exceptions import FileNotFoundError, NotADirectoryError
 from dissect.jffs.jffs2 import JFFS2
 
 
@@ -71,8 +71,6 @@ def test_jffs2_deleted_file(jffs2_zlib: BinaryIO) -> None:
     assert list(lost_found.listdir().keys()) == ["fox-banner.png_ino_3_pino_1_ver_1"]
 
     deleted_file = fs.get("/lost+found/fox-banner.png_ino_3_pino_1_ver_1")
-    assert deleted_file.parent is None
-
     with deleted_file.open() as fh:
         data = fh.read()
 
@@ -105,3 +103,24 @@ def test_jffs2_out_of_order_versions(jffs2_zlib: BinaryIO) -> None:
     fs = JFFS2(BytesIO(data))
     assert fs._dirents[1][b"link.txt"][0].version == 1
     assert fs._dirents[1][b"link.txt"][1].version == 2
+
+
+def test_jffs2_get_does_not_follow_symlinks(jffs2_symlink: BinaryIO) -> None:
+    fs = JFFS2(jffs2_symlink)
+
+    with pytest.raises(FileNotFoundError):
+        fs.get("/empty/missing")
+
+    with pytest.raises(NotADirectoryError):
+        fs.get("/a/b/f/missing")
+
+    assert fs.get("/a/b/f").open().read() == b"hi\n"
+    assert fs.get("b/f", fs.get("/a")).open().read() == b"hi\n"
+
+    assert fs.get("/x/rel").link == "../a"
+    assert fs.get("/x/abs").link == "/a"
+    assert fs.get("/toprel").link == "a"
+
+    for path in ("/toprel/b/f", "/x/rel/b/f", "/x/abs/b/f"):
+        with pytest.raises(NotADirectoryError):
+            fs.get(path)

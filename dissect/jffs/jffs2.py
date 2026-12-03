@@ -58,16 +58,20 @@ class JFFS2:
 
         self.inode = lru_cache(4096)(self.inode)
 
-        self.root = self.inode(inum=0x1, type=c_jffs2.DT_DIR, parent=None)
+        self.root = self.inode(inum=0x1, type=c_jffs2.DT_DIR)
 
         self._scan()
         self._count_nlinks()
         self._garbage_collect()
 
-    def inode(self, inum: int, type: int | None = None, parent: INode | None = None) -> INode:
-        return INode(self, inum, type, parent)
+    def inode(self, inum: int, type: int | None = None) -> INode:
+        return INode(self, inum, type)
 
     def get(self, path: str | int, node: INode | None = None) -> INode:
+        """Look up a path, relative to ``node`` or the root directory.
+
+        Symlinks are not followed; resolving them is up to the caller.
+        """
         if isinstance(path, int):
             return self.inode(path)
 
@@ -78,10 +82,10 @@ class JFFS2:
             if not part:
                 continue
 
-            while node.type == stat.S_IFLNK:
-                node = node.link_inode
+            if not node.is_dir():
+                raise NotADirectoryError(f"Not a directory: {path}")
 
-            if dirent := self._dirents[node.inum].get(part):
+            if dirent := self._dirents.get(node.inum, {}).get(part):
                 node = self.inode(dirent[-1].inum)
             else:
                 raise FileNotFoundError(f"File not found: {path}")
@@ -226,11 +230,10 @@ class DirEntry:
 
 
 class INode:
-    def __init__(self, fs: JFFS2, inum: int, type: int | None = None, parent: INode | None = None):
+    def __init__(self, fs: JFFS2, inum: int, type: int | None = None):
         self.fs = fs
         self.inum = inum
         self._type = type
-        self.parent = parent
 
         self.listdir = cache(self.listdir)
 
@@ -322,11 +325,6 @@ class INode:
 
         return self.open().read().decode(errors="surrogateescape")
 
-    @cached_property
-    def link_inode(self) -> INode:
-        link = self.link
-        return self.fs.get(self.link, self.parent if link.startswith("/") else None)
-
     def listdir(self) -> dict:
         return dict(self.iterdir())
 
@@ -336,7 +334,7 @@ class INode:
 
         for dirents in self.fs._dirents.get(self.inum, {}).values():
             dirent = dirents[-1]
-            yield dirent.name, self.fs.inode(dirent.inum, dirent.type, parent=self)
+            yield dirent.name, self.fs.inode(dirent.inum, dirent.type)
 
     def open(self) -> RunlistStream:
         """Return data contained in all associated data inodes.
