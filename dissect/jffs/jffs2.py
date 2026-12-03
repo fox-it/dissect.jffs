@@ -134,15 +134,7 @@ class JFFS2:
                 self.fh.seek(pos)
                 inode = c_jffs2.jffs2_raw_inode(self.fh)
 
-                inodes = self._inodes.setdefault(inode.ino, [])
-                entry = (inode, pos + len(c_jffs2.jffs2_raw_inode))
-
-                # Only assure that the last entry is sorted correctly
-                if inodes and inodes[-1][0].version < inode.version:
-                    inodes.append(entry)
-                else:
-                    inodes.insert(0, entry)
-
+                self._inodes.setdefault(inode.ino, []).append((inode, pos + len(c_jffs2.jffs2_raw_inode)))
                 totlen = inode.totlen
 
             else:
@@ -153,6 +145,10 @@ class JFFS2:
                     break
 
             pos += (totlen + 3) & ~3
+
+        # Nodes are not stored in version order on flash, e.g. after garbage collection moved them
+        for inodes in self._inodes.values():
+            inodes.sort(key=lambda entry: entry[0].version)
 
     def _count_nlinks(self) -> None:
         """Count the number of hardlinks for each inode.
@@ -351,33 +347,67 @@ class INode:
 class DataStream(AlignedStream):
     """JFFS2 buffered stream that provides easy aligned reads.
 
-    To read file contents, the log inodes are played back in
-    version order, to recreate a map of where each range of
-    data is located on the physical medium.
+    To read file contents, the data nodes are played back in version order, the same way the kernel builds
+    its fragment tree: a newer node replaces the byte range it covers in older nodes, ``JFFS2_COMPR_ZERO``
+    nodes are holes that read as zeros, and the file is truncated to the ``isize`` of the latest node.
+    Ranges that no node covers read as zeros.
     """
 
     def __init__(self, fs: JFFS2, inum: int, size: int):
         self.fs = fs
         self.inum = inum
 
+        # Non-overlapping fragments sorted by start offset, as lists of [start, end, inode, pos]
+        frags = []
+        starts = []
+
+        for entry, pos in fs._inodes.get(inum, []):
+            if not entry.dsize:
+                # Metadata-only node (e.g. chmod or truncation marker)
+                continue
+
+            start = entry.offset
+            end = start + entry.dsize
+
+            # Find the first fragment that ends after the start of the new node
+            idx = bisect_right(starts, start)
+            if idx and frags[idx - 1][1] > start:
+                idx -= 1
+
+            # Replace the overlapped fragments, keeping the parts that stick out on either side
+            replace = [[start, end, entry, pos]]
+            last = idx
+            while last < len(frags) and frags[last][0] < end:
+                frag = frags[last]
+                if frag[0] < start:
+                    replace.insert(0, [frag[0], start, *frag[2:]])
+                if frag[1] > end:
+                    replace.append([end, frag[1], *frag[2:]])
+                last += 1
+
+            frags[idx:last] = replace
+            starts[idx:last] = [frag[0] for frag in replace]
+
+        # Runs of (inode, pos, size, offset in the node's data), inode is None for ranges without data
         runs = []
         run_offsets = []
 
         offset = 0
-        for entry, pos in fs._inodes.get(inum, []):
-            if offset != 0:
+        for start, end, entry, pos in frags:
+            if start >= size:
+                break
+
+            if offset < start:
+                runs.append((None, None, start - offset, 0))
                 run_offsets.append(offset)
 
-            if offset < entry.offset:
-                runs.append((None, None, entry.offset - offset, c_jffs2.JFFS2_COMPR_NONE))
-                offset = entry.offset
-                run_offsets.append(offset)
-
-            runs.append((pos, entry.csize, entry.dsize, entry.compr))
-            offset += entry.dsize
+            end = min(end, size)
+            runs.append((entry, pos, end - start, start - entry.offset))
+            run_offsets.append(start)
+            offset = end
 
         if offset < size:
-            runs.append((None, None, size - offset, c_jffs2.JFFS2_COMPR_NONE))
+            runs.append((None, None, size - offset, 0))
             run_offsets.append(offset)
 
         self._runlist = runs
@@ -388,45 +418,31 @@ class DataStream(AlignedStream):
     def _read(self, offset: int, length: int) -> bytes:
         r = []
 
-        run_idx = bisect_right(self._runlist_offsets, offset)
+        run_idx = bisect_right(self._runlist_offsets, offset) - 1
         runlist_len = len(self._runlist)
-        size = self.size
 
-        while length > 0:
-            if run_idx >= runlist_len:
-                # We somehow requested more data than we have runs for
-                break
+        while length > 0 and 0 <= run_idx < runlist_len:
+            run_pos = offset - self._runlist_offsets[run_idx]
+            entry, pos, run_size, run_skip = self._runlist[run_idx]
+            read_count = min(run_size - run_pos, length)
 
-            # If run_idx == 0, we only have a single run
-            run_pos = offset - (0 if run_idx == 0 else self._runlist_offsets[run_idx - 1])
-            run_offset, run_data_size, run_size, run_compr = self._runlist[run_idx]
-            run_remaining = run_size - run_pos
-
-            # Sometimes the self.size is way larger than what we actually have runs for?
-            # Stop reading if we reach a negative run_remaining
-            if run_remaining < 0:
-                break
-
-            read_count = min(size - offset, min(run_remaining, length))
-
-            # Sparse run
-            if run_offset is None:
+            if entry is None or entry.compr == c_jffs2.JFFS2_COMPR_ZERO:
+                # Sparse run or hole node
                 r.append(b"\x00" * read_count)
+            elif entry.compr == c_jffs2.JFFS2_COMPR_NONE:
+                self.fs.fh.seek(pos + run_skip + run_pos)
+                r.append(self.fs.fh.read(read_count))
             else:
-                if run_compr in (c_jffs2.JFFS2_COMPR_NONE, c_jffs2.JFFS2_COMPR_ZERO):
-                    self.fs.fh.seek(run_offset + run_pos)
-                    r.append(self.fs.fh.read(read_count))
+                self.fs.fh.seek(pos)
+                buf = self.fs.fh.read(entry.csize)
+                if entry.compr == c_jffs2.JFFS2_COMPR_ZLIB:
+                    buf = zlib.decompress(buf)
+                elif entry.compr == c_jffs2.JFFS2_COMPR_LZO:
+                    buf = lzo.decompress(buf)
                 else:
-                    self.fs.fh.seek(run_offset)
-                    buf = self.fs.fh.read(run_data_size)
-                    if run_compr == c_jffs2.JFFS2_COMPR_ZLIB:
-                        buf = zlib.decompress(buf)
-                    elif run_compr == c_jffs2.JFFS2_COMPR_LZO:
-                        buf = lzo.decompress(buf)
-                    else:
-                        raise NotImplementedError(f"Unsupported compression: {run_compr:#x}")
+                    raise NotImplementedError(f"Unsupported compression: {entry.compr:#x}")
 
-                    r.append(buf[run_pos : run_pos + read_count])
+                r.append(buf[run_skip + run_pos : run_skip + run_pos + read_count])
 
             offset += read_count
             length -= read_count

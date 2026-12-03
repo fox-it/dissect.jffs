@@ -105,3 +105,29 @@ def test_jffs2_out_of_order_versions(jffs2_zlib: BinaryIO) -> None:
     fs = JFFS2(BytesIO(data))
     assert fs._dirents[1][b"link.txt"][0].version == 1
     assert fs._dirents[1][b"link.txt"][1].version == 2
+
+
+def test_jffs2_replay_nodes_by_version(jffs2_replay: BinaryIO) -> None:
+    fs = JFFS2(jffs2_replay)
+
+    a = bytes((i * 7) & 0xFF for i in range(8000))
+    z = bytes((i * 13 + i // 256) & 0xFF for i in range(4096))
+    expected = {
+        "overwrite": a[:2000] + b"B" * 1000 + a[3000:],
+        "overwrite_gc": a[:2000] + b"B" * 1000 + a[3000:],
+        "out_of_order": a,
+        "truncate_extend": a[:3000] + b"\x00" * 2000 + b"C" * 100,
+        "hole": b"A" * 100 + b"\x00" * 4000 + b"D" * 50,
+        "overwrite_zlib": z[:1000] + b"R" * 100 + z[1100:],
+        "chmod": a,
+        "truncate": a[:3000],
+    }
+
+    assert sorted(fs.root.listdir().keys()) == sorted(expected)
+    for name, data in expected.items():
+        node = fs.get(f"/{name}")
+        assert node.size == len(data), name
+        assert node.open().read() == data, name
+
+    assert fs.get("/chmod").mode == 0o100600
+    assert fs.get("/overwrite_gc").inode.version == 3
