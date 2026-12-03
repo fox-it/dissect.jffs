@@ -105,3 +105,22 @@ def test_jffs2_out_of_order_versions(jffs2_zlib: BinaryIO) -> None:
     fs = JFFS2(BytesIO(data))
     assert fs._dirents[1][b"link.txt"][0].version == 1
     assert fs._dirents[1][b"link.txt"][1].version == 2
+
+
+def test_jffs2_big_endian(jffs2_big_endian: BinaryIO) -> None:
+    fs = JFFS2(jffs2_big_endian)
+
+    assert sorted(fs.root.listdir().keys()) == ["dir", "empty", "small.txt"]
+    assert sorted(fs.get("/dir").listdir().keys()) == ["link", "text.txt"]
+    assert fs.get("/empty").is_dir()
+
+    small = fs.get("/small.txt")
+    assert small.mode == 0o100644
+    assert small.mtime == datetime(2023, 11, 14, 22, 13, 20, tzinfo=timezone.utc)
+    assert small.open().read() == b"small file\n"
+
+    text = fs.get("/dir/text.txt")
+    assert len(text.inodes) == 6
+    assert text.open().read() == "".join(f"line {i:05d} of a compressible text file\n" for i in range(600)).encode()
+
+    assert fs.get("/dir/link").link == "../small.txt"

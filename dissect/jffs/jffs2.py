@@ -12,7 +12,7 @@ from dissect.util import ts
 from dissect.util.compression import lzo
 from dissect.util.stream import AlignedStream
 
-from dissect.jffs.c_jffs2 import DT_MAP, JFFS2_MAGIC_NUMBERS, c_jffs2
+from dissect.jffs.c_jffs2 import DT_MAP, JFFS2_MAGIC_NUMBERS, c_jffs2, c_jffs2_be
 from dissect.jffs.exceptions import (
     Error,
     FileNotFoundError,
@@ -35,7 +35,7 @@ class JFFS2:
 
     Currently supports the most common compression formats (``zlib``, ``lzo``, ``none`` and ``zero``).
     CRC checksums are currently ignored. Compression formats ``rtime``, ``rubinmips``, ``copy``
-    and ``dynrubin`` are not supported.
+    and ``dynrubin`` are not supported. Both little-endian and big-endian images are supported.
 
     References:
         - https://sourceware.org/jffs2/
@@ -53,7 +53,13 @@ class JFFS2:
         # Map of nlinks by inum
         self._nlinks_by_inum: dict[int, int] = {}
 
-        if (node := c_jffs2.jffs2_unknown_node(fh)).magic not in JFFS2_MAGIC_NUMBERS:
+        # The byte order of the image follows the CPU of the device that wrote it
+        header = fh.read(len(c_jffs2.jffs2_unknown_node))
+        if (node := c_jffs2.jffs2_unknown_node(header)).magic in JFFS2_MAGIC_NUMBERS:
+            self._c_jffs2, self._byteorder = c_jffs2, "little"
+        elif c_jffs2_be.jffs2_unknown_node(header).magic in JFFS2_MAGIC_NUMBERS:
+            self._c_jffs2, self._byteorder = c_jffs2_be, "big"
+        else:
             raise Error(f"Unknown JFFS2 magic: {node.magic:#x}")
 
         self.inode = lru_cache(4096)(self.inode)
@@ -101,9 +107,8 @@ class JFFS2:
             if len(buf) != 4:
                 break
 
-            header = int.from_bytes(buf, "little")
-            magic = header & 0xFFFF
-            nodetype = header >> 16
+            magic = int.from_bytes(buf[:2], self._byteorder)
+            nodetype = int.from_bytes(buf[2:], self._byteorder)
 
             if magic not in JFFS2_MAGIC_NUMBERS:
                 pos += 4
@@ -111,7 +116,7 @@ class JFFS2:
 
             if nodetype == c_jffs2.JFFS2_NODETYPE_DIRENT:
                 self.fh.seek(pos)
-                dirent = c_jffs2.jffs2_raw_dirent(self.fh)
+                dirent = self._c_jffs2.jffs2_raw_dirent(self.fh)
 
                 # If the dirent.ino is 0x00 this indicates that the dirent
                 # and any associated data inodes are unlinked.
@@ -132,7 +137,7 @@ class JFFS2:
 
             elif nodetype == c_jffs2.JFFS2_NODETYPE_INODE:
                 self.fh.seek(pos)
-                inode = c_jffs2.jffs2_raw_inode(self.fh)
+                inode = self._c_jffs2.jffs2_raw_inode(self.fh)
 
                 inodes = self._inodes.setdefault(inode.ino, [])
                 entry = (inode, pos + len(c_jffs2.jffs2_raw_inode))
@@ -148,7 +153,7 @@ class JFFS2:
             else:
                 log.warning("Unknown nodetype %#x, skipping", nodetype)
                 try:
-                    totlen = int.from_bytes(fh.read(4), "little")
+                    totlen = int.from_bytes(fh.read(4), self._byteorder)
                 except EOFError:
                     break
 
